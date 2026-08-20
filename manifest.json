@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "PhotoPrism Raw Filename Copier",
+  "version": "1.0",
+  "description": "Adds a button to every photo tile that copies the on-disk RAW filename to the clipboard.",
+  "permissions": [
+    "clipboardWrite"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:2342/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
