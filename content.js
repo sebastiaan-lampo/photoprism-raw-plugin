@@ -27,27 +27,13 @@
   // --- Auth ---------------------------------------------------------------
 
   function getToken() {
-    return localStorage.getItem("session.token");
-
-    // AI CODE
-    const knownKeys = [
-      "session_id",
-      "sessionId",
-      "session",
-      "access_token",
-      "auth_token",
-    ];
-    for (const k of knownKeys) {
-      const v = localStorage.getItem(k);
-      if (v) return v;
-    }
+    // grab the PP session token.
     for (const k of Object.keys(localStorage)) {
-      if (/session|token/i.test(k)) {
+      if (/pp:.*:session\.token/i.test(k)) {
         const v = localStorage.getItem(k);
         if (v && v.length > 20) return v;
       }
     }
-    return null;
   }
 
   async function fetchPhoto(uid) {
@@ -154,6 +140,7 @@
         flash(btn, false);
       } else if (raws.length === 1) {
         const name = displayName(raws[0]);
+        console.log(navigator.clipboard);
         await navigator.clipboard.writeText(name);
         toast("Copied: " + name, "ok");
         flash(btn, true);
