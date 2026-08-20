@@ -12,35 +12,35 @@
 (() => {
   "use strict";
 
+  // Loud startup log so we can confirm the script actually injects.
+  console.log(
+    "%c[RawCopier] content script loaded on " + location.href,
+    "color:#7c4dff;font-weight:bold"
+  );
+
   // --- Config -------------------------------------------------------------
 
-  // true  -> copy the full path stored by PhotoPrism, e.g. "2026/08/20260802_132822_992C503C.cr2"
-  // false -> copy only the bare filename,            e.g. "20260802_132822_992C503C.cr2"
+  // true  -> copy the full stored path, e.g. "2026/08/20260802_132822_992C503C.cr2"
+  // false -> copy only the bare filename, e.g. "20260802_132822_992C503C.cr2"
   const COPY_FULL_PATH = false;
 
   // --- Auth ---------------------------------------------------------------
 
-  // The PhotoPrism API needs the session bearer token (cookies alone give a 401).
-  // The token is stored in localStorage, which the content script shares with the page.
   function getToken() {
     return localStorage.getItem("session.token");
-    
-    // blanket AI attack against localstorage. Delete if above works.
-    const knownKeys = [
-      // "session.id",
-      "session.token"
-      // "sessionId",
-      // "session",
-      // "access_token",
-      // "auth_token",
-    ];
 
+    // AI CODE
+    const knownKeys = [
+      "session_id",
+      "sessionId",
+      "session",
+      "access_token",
+      "auth_token",
+    ];
     for (const k of knownKeys) {
       const v = localStorage.getItem(k);
       if (v) return v;
     }
-
-    // Fallback: scan for anything session/token-ish
     for (const k of Object.keys(localStorage)) {
       if (/session|token/i.test(k)) {
         const v = localStorage.getItem(k);
@@ -48,17 +48,14 @@
       }
     }
     return null;
-    // end of AI code.
   }
 
   async function fetchPhoto(uid) {
     const token = getToken();
     if (!token) throw new Error("no session token found");
-
     const res = await fetch(`/api/v1/photos/${uid}`, {
       headers: { Authorization: "Bearer " + token },
     });
-
     if (!res.ok) throw new Error("API " + res.status);
     return res.json();
   }
@@ -79,13 +76,7 @@
   // --- UI helpers ---------------------------------------------------------
 
   function toast(message, kind = "info") {
-    const colors = {
-      ok: "#2e7d32",
-      warn: "#ed6c02",
-      err: "#c62828",
-      info: "#333",
-    };
-
+    const colors = { ok: "#2e7d32", warn: "#ed6c02", err: "#c62828", info: "#333" };
     const el = document.createElement("div");
     el.textContent = message;
     Object.assign(el.style, {
@@ -107,10 +98,8 @@
       maxWidth: "80vw",
       textAlign: "center",
     });
-
     document.body.appendChild(el);
     requestAnimationFrame(() => (el.style.opacity = "1"));
-
     setTimeout(() => {
       el.style.opacity = "0";
       setTimeout(() => el.remove(), 200);
@@ -119,18 +108,16 @@
 
   function flash(btn, ok = true) {
     const old = btn.textContent;
-    btn.textContent = ok ? "\u2705" : "\u26A0\uFE0F"; // check / warning
+    btn.textContent = ok ? "\u2705" : "\u26A0\uFE0F";
     setTimeout(() => {
       btn.textContent = old;
     }, 1000);
   }
 
-  // Open the photo's edit dialog and switch to the Files tab.
   function openFilesTab(tile) {
     const editBtn =
       tile.querySelector(".action-title-edit") ||
       tile.querySelector(".meta-title");
-
     if (editBtn) editBtn.click();
 
     const start = Date.now();
@@ -138,11 +125,8 @@
       const tab = Array.from(
         document.querySelectorAll(".v-tab, button, a, [role='tab']")
       ).find(
-        (el) =>
-          el.textContent.trim() === "Files" &&
-          el.offsetParent !== null // visible
+        (el) => el.textContent.trim() === "Files" && el.offsetParent !== null
       );
-
       if (tab) {
         tab.click();
         clearInterval(timer);
@@ -161,12 +145,10 @@
       toast("No photo UID on this tile", "err");
       return;
     }
-
     btn.disabled = true;
     try {
       const photo = await fetchPhoto(uid);
       const raws = rawFilesOf(photo);
-
       if (raws.length === 0) {
         toast("No raw files available", "warn");
         flash(btn, false);
@@ -193,16 +175,16 @@
   function addButton(tile) {
     if (tile.querySelector(".pp-raw-copy-btn")) return;
 
-    const preview = tile.querySelector(".preview");
-    if (!preview) return;
-
-    preview.style.position = "relative";
+    // Prefer the .preview container, but fall back to the tile itself.
+    const host = tile.querySelector(".preview") || tile;
+    if (getComputedStyle(host).position === "static") {
+      host.style.position = "relative";
+    }
 
     const btn = document.createElement("button");
     btn.className = "pp-raw-copy-btn";
-    btn.textContent = "\uD83D\uDCCB"; // clipboard
+    btn.textContent = "\uD83D\uDCCB";
     btn.title = "Copy RAW filename";
-
     Object.assign(btn.style, {
       position: "absolute",
       top: "6px",
@@ -217,26 +199,34 @@
       fontSize: "14px",
       lineHeight: "1",
     });
-
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       handleClick(tile, btn);
     });
-
-    preview.appendChild(btn);
+    host.appendChild(btn);
   }
 
   function scan() {
-    document
-      .querySelectorAll(".media.result.is-photo")
-      .forEach(addButton);
+    // Primary selector, plus a couple of fallbacks in case classes differ.
+    const tiles = document.querySelectorAll(
+      ".media.result.is-photo, [data-uid].is-photo, [data-uid].media"
+    );
+    if (tiles.length) {
+      console.log("[RawCopier] tiles found:", tiles.length);
+    }
+    tiles.forEach(addButton);
   }
 
   scan();
 
-  new MutationObserver(scan).observe(document.body, {
-    childList: true,
-    subtree: true,
-  });
+  const mo = new MutationObserver(() => scan());
+  mo.observe(document.documentElement, { childList: true, subtree: true });
+
+  // Safety net: rescan a few times after load in case the SPA is slow.
+  let ticks = 0;
+  const poll = setInterval(() => {
+    scan();
+    if (++ticks > 20) clearInterval(poll); // ~10s
+  }, 500);
 })();
