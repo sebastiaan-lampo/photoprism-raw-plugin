@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "PhotoPrism Raw Filename Copier",
-  "version": "1.0",
-  "description": "Make the RAW badge on photo tiles clickable to copy the RAW filename to the clipboard. Useful for users who want to edit the RAW files in external editors.",
+  "version": "1.1",
+  "description": "Make the RAW badge on photo tiles clickable to perform RAW actions. Useful for users who want to edit the RAW files in external editors.",
   "browser_specific_settings": {
     "gecko": {
       "id": "photoprism-raw-copier@sebastiaan.ca",

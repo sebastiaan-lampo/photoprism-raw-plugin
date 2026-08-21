@@ -1,16 +1,21 @@
-/* PhotoPrism Raw Filename Copier  v2.0
+/* PhotoPrism Raw Filename Copier  v1.1
  *
  * Reuses the existing RAW badge on each tile as the trigger.
- * On click it fetches the photo details from the API and inspects the Files array:
- *   - 0 raw files  -> small "no raw files" message
- *   - 1 raw file   -> copies the filename to the clipboard + visual confirmation
+ *
+ * Left click on the RAW icon:
+ *   - 0 raw files  -> "no raw files" toast
+ *   - 1 raw file   -> copies the filename (per settings) to the clipboard
  *   - 2+ raw files -> opens the photo's Files tab
  *
- * Settings (from the options page, stored in storage.sync):
- *   - pathMode : "filename" | "fullpath"   (bare name vs. PhotoPrism's stored path)
- *   - prefix   : string prepended to the result (e.g. a local mount point)
+ * Hover refresh action:
+ *   Hovering the RAW badge expands a red refresh icon to the LEFT of the RAW icon.
+ *   Clicking it:
+ *     1. Deletes the JPEG sidecar file(s) via DELETE /api/v1/photos/{uid}/files/{fileUID}
+ *     2. Re-indexes the photo's folder via POST /api/v1/index  (body: { path, rescan })
  *
- * A "raw" file is one whose FileType (or MediaType) is "raw".
+ * Settings (options page, storage.sync):
+ *   - pathMode : "filename" | "fullpath"
+ *   - prefix   : string prepended to the copied result
  */
 
 console.log("[RawCopier] loaded on " + location.href);
@@ -18,15 +23,10 @@ console.log("[RawCopier] loaded on " + location.href);
 (() => {
   "use strict";
 
-  // WebExtension API is `browser` in Firefox; fall back to `chrome`.
   const api = typeof browser !== "undefined" ? browser : chrome;
 
   // --- Settings -----------------------------------------------------------
-  const DEFAULTS = {
-    pathMode: "filename", // "filename" | "fullpath"
-    prefix: "",           // e.g. "/mnt/photos/originals/" or "Z:\\photos\\"
-  };
-
+  const DEFAULTS = { pathMode: "filename", prefix: "" };
   let settings = { ...DEFAULTS };
 
   async function loadSettings() {
@@ -39,13 +39,10 @@ console.log("[RawCopier] loaded on " + location.href);
     }
   }
 
-  // React live if the user changes options while the page is open.
   if (api.storage && api.storage.onChanged) {
     api.storage.onChanged.addListener((changes, area) => {
       if (area !== "sync") return;
-      for (const k of Object.keys(changes)) {
-        settings[k] = changes[k].newValue;
-      }
+      for (const k of Object.keys(changes)) settings[k] = changes[k].newValue;
     });
   }
 
@@ -60,32 +57,59 @@ console.log("[RawCopier] loaded on " + location.href);
     return null;
   }
 
-  async function fetchPhoto(uid) {
+  function authHeaders(extra) {
     const token = getToken();
     if (!token) throw new Error("no session token found");
-    const res = await fetch(`/api/v1/photos/${uid}`, {
-      headers: { Authorization: "Bearer " + token },
-    });
+    return Object.assign({ Authorization: "Bearer " + token }, extra || {});
+  }
+
+  async function fetchPhoto(uid) {
+    const res = await fetch(`/api/v1/photos/${uid}`, { headers: authHeaders() });
     if (!res.ok) throw new Error("API " + res.status);
     return res.json();
   }
 
-  // --- Clipboard (with insecure-context fallback) -------------------------
+  async function setPrimary(uid, fileUid) {
+    const url = `/api/v1/photos/${uid}/files/${fileUid}/primary`;
+    let res = await fetch(url, { method: "POST", headers: authHeaders() });
+    if (res.status === 404 || res.status === 405) {
+      res = await fetch(url, { method: "PUT", headers: authHeaders() });
+    }
+    if (!res.ok) throw new Error("set primary " + res.status);
+    return res.json().catch(() => ({}));
+  }
+
+  async function deleteFile(uid, fileUid) {
+    const res = await fetch(`/api/v1/photos/${uid}/files/${fileUid}`, {
+      method: "DELETE",
+      headers: authHeaders(),
+    });
+    if (!res.ok) throw new Error("delete " + res.status);
+    return res.json().catch(() => ({}));
+  }
+
+  async function reindexFolder(path) {
+    const res = await fetch(`/api/v1/index`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ path: path || "/", rescan: true }),
+    });
+    if (!res.ok) throw new Error("index " + res.status);
+    return res.json().catch(() => ({}));
+  }
+
+  // --- Clipboard (insecure-context fallback) ------------------------------
   async function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       try {
         await navigator.clipboard.writeText(text);
         return true;
-      } catch (_) {
-        /* fall through */
-      }
+      } catch (_) { }
     }
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
-    Object.assign(ta.style, {
-      position: "fixed", top: "-9999px", left: "-9999px", opacity: "0",
-    });
+    Object.assign(ta.style, { position: "fixed", top: "-9999px", left: "-9999px", opacity: "0" });
     document.body.appendChild(ta);
     ta.select();
     ta.setSelectionRange(0, ta.value.length);
@@ -96,33 +120,57 @@ console.log("[RawCopier] loaded on " + location.href);
     return true;
   }
 
-  // --- Raw file logic -----------------------------------------------------
+  // --- File classification ------------------------------------------------
   function rawFilesOf(photo) {
     return (photo.Files || []).filter(
       (f) => f.FileType === "raw" || f.MediaType === "raw"
     );
   }
 
-  // Join prefix + path without doubling or dropping separators.
+  function jpegSidecarsOf(photo) {
+    return (photo.Files || []).filter(
+      (f) => f.Root === "sidecar" && (f.FileType === "jpg" || f.Mime === "image/jpeg")
+    );
+  }
+
+  // Best candidate to become primary when we must remove the primary JPEG:
+  // prefer a RAW file, else any file in storage rather than in sidecar.
+  function primaryCandidate(photo) {
+    const files = photo.Files || [];
+    return (
+      files.find((f) => f.FileType === "raw" || f.MediaType === "raw") ||
+      files.find((f) => f.Root === "storage") ||
+      null
+    );
+  }
+
   function applyPrefix(value) {
     const prefix = settings.prefix || "";
     if (!prefix) return value;
-    // Detect separator style from the prefix (backslash => Windows).
     const sep = prefix.includes("\\") ? "\\" : "/";
     let base = prefix;
     let rest = value;
     if (base.endsWith("/") || base.endsWith("\\")) base = base.slice(0, -1);
     if (rest.startsWith("/") || rest.startsWith("\\")) rest = rest.slice(1);
-    // If Windows-style prefix, convert the path's forward slashes to backslashes.
     if (sep === "\\") rest = rest.replace(/\//g, "\\");
     return base + sep + rest;
   }
 
   function buildName(file) {
-    const stored = file.Name || ""; // e.g. "2026/08/20260802_132822_992C503C.cr2"
-    const value =
-      settings.pathMode === "fullpath" ? stored : stored.split("/").pop();
+    const stored = file.Name || "";
+    const value = settings.pathMode === "fullpath" ? stored : stored.split("/").pop();
     return applyPrefix(value);
+  }
+
+  // --- Shared styles (spin keyframe) --------------------------------------
+  function ensureStyle() {
+    if (document.getElementById("pp-raw-style")) return;
+    const s = document.createElement("style");
+    s.id = "pp-raw-style";
+    s.textContent =
+      "@keyframes pp-spin{to{transform:rotate(360deg)}}" +
+      ".pp-raw-refresh.spinning{animation:pp-spin .7s linear infinite}";
+    (document.head || document.documentElement).appendChild(s);
   }
 
   // --- UI helpers ---------------------------------------------------------
@@ -140,7 +188,7 @@ console.log("[RawCopier] loaded on " + location.href);
     });
     document.body.appendChild(el);
     requestAnimationFrame(() => (el.style.opacity = "1"));
-    setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 200); }, 2400);
+    setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 200); }, 2600);
   }
 
   function flashIcon(icon, kind = "ok") {
@@ -173,8 +221,8 @@ console.log("[RawCopier] loaded on " + location.href);
     }, 100);
   }
 
-  // --- Main click handler -------------------------------------------------
-  async function handleClick(tile, icon) {
+  // --- RAW icon click (copy) --------------------------------------
+  async function handleCopyClick(tile, icon) {
     const uid = tile.dataset.uid;
     if (!uid) { toast("No photo UID on this tile", "err"); return; }
     try {
@@ -199,22 +247,156 @@ console.log("[RawCopier] loaded on " + location.href);
     }
   }
 
-  // --- Bind to the existing RAW badge -------------------------------------
-  function bindTile(tile) {
-    const icon = tile.querySelector(".action-raw, i.mdi-raw");
-    if (!icon || icon.dataset.rawCopyBound) return;
-    icon.dataset.rawCopyBound = "1";
-    icon.style.cursor = "pointer";
-    icon.title = "Copy RAW filename";
-    icon.addEventListener(
+  // --- Refresh icon click (promote raw -> delete sidecar -> re-index) -----
+  async function handleRefreshClick(tile, icon) {
+    const uid = tile.dataset.uid;
+    if (!uid) { toast("No photo UID on this tile", "err"); return; }
+    if (icon.dataset.busy === "1") return;
+    icon.dataset.busy = "1";
+    icon.classList.add("spinning");
+    try {
+      const photo = await fetchPhoto(uid);
+      
+      /* Photoprism seems to break with a hard force delete. 
+       * Export to the sidecars folder instead and trigger a refresh of the folder when done.
+       * TODO: Remove this supurfluous code when workflow is confirmed.
+       * TODO: Also remove the related helper functions that will no longer be used.
+
+      const sidecars = jpegSidecarsOf(photo);
+
+      if (sidecars.length === 0) {
+        toast("No JPEG sidecar found to delete", "warn");
+        return;
+      }
+
+      // PhotoPrism won't delete a primary file. If a sidecar is primary,
+      // promote the RAW (or another non-JPEG file) to primary first.
+      const sidecarIsPrimary = sidecars.some((f) => f.Primary);
+      if (sidecarIsPrimary) {
+        const candidate = primaryCandidate(photo);
+        if (!candidate) {
+          throw new Error("no non-JPEG file to promote to primary");
+        }
+        await setPrimary(uid, candidate.UID);
+      }
+
+      for (const f of sidecars) {
+        await deleteFile(uid, f.UID);
+      }
+
+
+      const n = sidecars.length;
+      toast(
+        `Deleted ${n} JPEG sidecar${n > 1 ? "s" : ""} & re-indexed ${photo.Path || "/"}`,
+        "ok"
+      );
+*/
+
+      await reindexFolder(photo.Path);
+      toast(
+        `Re-indexed ${photo.Path || "/"}`,
+        "ok"
+      );
+    } catch (e) {
+      console.error("[RawCopier]", e);
+      toast("Error: " + e.message, "err");
+    } finally {
+      icon.classList.remove("spinning");
+      icon.dataset.busy = "0";
+    }
+  }
+
+  // --- Inject the hover refresh control -----------------------------------
+  function addRefreshControl(tile, rawIcon) {
+    const openBtn = rawIcon.closest(".input-open") || rawIcon.parentElement;
+    if (!openBtn || openBtn.dataset.rawRefreshAdded) return;
+    openBtn.dataset.rawRefreshAdded = "1";
+
+    // Turn the badge into an auto-width pill so BOTH icons fit inside the
+    // dark background. We give it our own background + padding so it grows
+    // to the left as the refresh icon expands on hover.
+    Object.assign(openBtn.style, {
+      display: "inline-flex",
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "auto",
+      minWidth: "0",
+      height: "auto",
+      boxSizing: "content-box",
+      padding: "4px 7px",
+      background: "rgba(0,0,0,0.5)",
+      borderRadius: "999px",
+    });
+
+    const refresh = document.createElement("i");
+    refresh.className = "mdi mdi-refresh pp-raw-refresh";
+    refresh.title = "Delete JPEG sidecar & re-index folder";
+    Object.assign(refresh.style, {
+      color: "#e53935",
+      cursor: "pointer",
+      maxWidth: "0",
+      opacity: "0",
+      overflow: "hidden",
+      transform: "scale(0.6)",
+      marginRight: "0",
+      lineHeight: "1",
+      transition:
+        "max-width 0.18s ease, opacity 0.18s ease, transform 0.18s ease, margin 0.18s ease",
+    });
+    openBtn.insertBefore(refresh, openBtn.firstChild);
+
+    const reveal = () => {
+      refresh.style.maxWidth = "1.4em";
+      refresh.style.opacity = "1";
+      refresh.style.transform = "scale(1)";
+      refresh.style.marginRight = "6px";
+    };
+    const hide = () => {
+      if (refresh.dataset.busy === "1" || refresh.classList.contains("spinning")) return;
+      refresh.style.maxWidth = "0";
+      refresh.style.opacity = "0";
+      refresh.style.transform = "scale(0.6)";
+      refresh.style.marginRight = "0";
+    };
+
+    openBtn.addEventListener("mouseenter", reveal);
+    openBtn.addEventListener("mouseleave", hide);
+
+    refresh.addEventListener(
       "click",
       (e) => {
         e.preventDefault();
         e.stopPropagation();
-        handleClick(tile, icon);
+        handleRefreshClick(tile, refresh);
       },
       true
     );
+  }
+
+  // --- Bind everything to a tile ------------------------------------------
+  function bindTile(tile) {
+    const rawIcon = tile.querySelector(".action-raw, i.mdi-raw");
+    if (!rawIcon) return;
+
+    // Copy handler on the RAW icon (guard against double-bind).
+    if (!rawIcon.dataset.rawCopyBound) {
+      rawIcon.dataset.rawCopyBound = "1";
+      rawIcon.style.cursor = "pointer";
+      rawIcon.title = "Copy RAW filename";
+      rawIcon.addEventListener(
+        "click",
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          handleCopyClick(tile, rawIcon);
+        },
+        true
+      );
+    }
+
+    // Hover refresh control next to it.
+    addRefreshControl(tile, rawIcon);
   }
 
   function scan() {
@@ -224,6 +406,7 @@ console.log("[RawCopier] loaded on " + location.href);
   }
 
   async function start() {
+    ensureStyle();
     await loadSettings();
     scan();
     new MutationObserver(scan).observe(document.documentElement, {
