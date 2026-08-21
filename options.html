@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PhotoPrism Raw Copier — Options</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 18px 20px;
+      min-width: 340px;
+      background: Canvas;
+      color: CanvasText;
+    }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    p.sub { margin: 0 0 16px; font-size: 12px; opacity: 0.7; }
+    fieldset {
+      border: 1px solid rgba(128,128,128,0.35);
+      border-radius: 8px;
+      margin: 0 0 16px;
+      padding: 12px 14px;
+    }
+    legend { font-size: 12px; font-weight: 600; padding: 0 6px; opacity: 0.85; }
+    label.row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 6px 0;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    label.row input[type="radio"] { margin-top: 2px; }
+    .hint { display: block; font-size: 12px; opacity: 0.65; margin-top: 2px; }
+    input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      font-size: 14px;
+      border: 1px solid rgba(128,128,128,0.4);
+      border-radius: 6px;
+      background: Field;
+      color: FieldText;
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+    .preview {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: rgba(124,77,255,0.12);
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .preview .label { display:block; opacity:0.6; margin-bottom:2px; font-family: system-ui; }
+    .actions { display: flex; align-items: center; gap: 12px; }
+    button {
+      background: #7c4dff;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 16px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:hover { background: #6a3ff0; }
+    #status { font-size: 13px; color: #2e7d32; opacity: 0; transition: opacity 0.2s; }
+    #status.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <h1>PhotoPrism Raw Copier</h1>
+  <p class="sub">Choose what gets copied when you click a RAW badge.</p>
+
+  <fieldset>
+    <legend>What to copy</legend>
+    <label class="row">
+      <input type="radio" name="pathMode" value="filename">
+      <span>
+        Filename only
+        <span class="hint">e.g. <code>20260802_132822_992C503C.cr2</code></span>
+      </span>
+    </label>
+    <label class="row">
+      <input type="radio" name="pathMode" value="fullpath">
+      <span>
+        Full path (as stored by PhotoPrism)
+        <span class="hint">e.g. <code>2026/08/20260802_132822_992C503C.cr2</code></span>
+      </span>
+    </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Local path prefix (optional)</legend>
+    <input type="text" id="prefix" placeholder="/mnt/photos/originals/  or  Z:\photos\originals\">
+    <span class="hint">Prepended to the copied value. Use a trailing slash. A backslash in the
+      prefix switches the whole result to Windows-style separators.</span>
+    <div class="preview">
+      <span class="label">Preview:</span>
+      <span id="preview">—</span>
+    </div>
+  </fieldset>
+
+  <div class="actions">
+    <button id="save">Save</button>
+    <span id="status">Saved ✓</span>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

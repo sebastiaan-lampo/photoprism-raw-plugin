@@ -1,10 +1,14 @@
-/* PhotoPrism Raw Filename Copier  v1.3
+/* PhotoPrism Raw Filename Copier  v2.0
  *
  * Reuses the existing RAW badge on each tile as the trigger.
  * On click it fetches the photo details from the API and inspects the Files array:
  *   - 0 raw files  -> small "no raw files" message
  *   - 1 raw file   -> copies the filename to the clipboard + visual confirmation
  *   - 2+ raw files -> opens the photo's Files tab
+ *
+ * Settings (from the options page, stored in storage.sync):
+ *   - pathMode : "filename" | "fullpath"   (bare name vs. PhotoPrism's stored path)
+ *   - prefix   : string prepended to the result (e.g. a local mount point)
  *
  * A "raw" file is one whose FileType (or MediaType) is "raw".
  */
@@ -14,9 +18,36 @@ console.log("[RawCopier] loaded on " + location.href);
 (() => {
   "use strict";
 
-  // true  -> copy full path,   e.g. "2026/08/20260802_132822_992C503C.cr2"
-  // false -> copy bare filename, e.g. "20260802_132822_992C503C.cr2"
-  const COPY_FULL_PATH = false;
+  // WebExtension API is `browser` in Firefox; fall back to `chrome`.
+  const api = typeof browser !== "undefined" ? browser : chrome;
+
+  // --- Settings -----------------------------------------------------------
+  const DEFAULTS = {
+    pathMode: "filename", // "filename" | "fullpath"
+    prefix: "",           // e.g. "/mnt/photos/originals/" or "Z:\\photos\\"
+  };
+
+  let settings = { ...DEFAULTS };
+
+  async function loadSettings() {
+    try {
+      const stored = await api.storage.sync.get(DEFAULTS);
+      settings = { ...DEFAULTS, ...stored };
+    } catch (e) {
+      console.warn("[RawCopier] could not read settings, using defaults", e);
+      settings = { ...DEFAULTS };
+    }
+  }
+
+  // React live if the user changes options while the page is open.
+  if (api.storage && api.storage.onChanged) {
+    api.storage.onChanged.addListener((changes, area) => {
+      if (area !== "sync") return;
+      for (const k of Object.keys(changes)) {
+        settings[k] = changes[k].newValue;
+      }
+    });
+  }
 
   // --- Auth ---------------------------------------------------------------
   function getToken() {
@@ -41,34 +72,25 @@ console.log("[RawCopier] loaded on " + location.href);
 
   // --- Clipboard (with insecure-context fallback) -------------------------
   async function copyText(text) {
-    // Preferred: async Clipboard API (needs a secure context: https/localhost).
     if (navigator.clipboard && navigator.clipboard.writeText) {
       try {
         await navigator.clipboard.writeText(text);
         return true;
       } catch (_) {
-        /* fall through to legacy path */
+        /* fall through */
       }
     }
-    // Fallback for plain HTTP origins like http://dominion.local:2342
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
     Object.assign(ta.style, {
-      position: "fixed",
-      top: "-9999px",
-      left: "-9999px",
-      opacity: "0",
+      position: "fixed", top: "-9999px", left: "-9999px", opacity: "0",
     });
     document.body.appendChild(ta);
     ta.select();
     ta.setSelectionRange(0, ta.value.length);
     let ok = false;
-    try {
-      ok = document.execCommand("copy");
-    } catch (_) {
-      ok = false;
-    }
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
     ta.remove();
     if (!ok) throw new Error("clipboard blocked (insecure context)");
     return true;
@@ -80,9 +102,27 @@ console.log("[RawCopier] loaded on " + location.href);
       (f) => f.FileType === "raw" || f.MediaType === "raw"
     );
   }
-  function displayName(file) {
-    const name = file.Name || "";
-    return COPY_FULL_PATH ? name : name.split("/").pop();
+
+  // Join prefix + path without doubling or dropping separators.
+  function applyPrefix(value) {
+    const prefix = settings.prefix || "";
+    if (!prefix) return value;
+    // Detect separator style from the prefix (backslash => Windows).
+    const sep = prefix.includes("\\") ? "\\" : "/";
+    let base = prefix;
+    let rest = value;
+    if (base.endsWith("/") || base.endsWith("\\")) base = base.slice(0, -1);
+    if (rest.startsWith("/") || rest.startsWith("\\")) rest = rest.slice(1);
+    // If Windows-style prefix, convert the path's forward slashes to backslashes.
+    if (sep === "\\") rest = rest.replace(/\//g, "\\");
+    return base + sep + rest;
+  }
+
+  function buildName(file) {
+    const stored = file.Name || ""; // e.g. "2026/08/20260802_132822_992C503C.cr2"
+    const value =
+      settings.pathMode === "fullpath" ? stored : stored.split("/").pop();
+    return applyPrefix(value);
   }
 
   // --- UI helpers ---------------------------------------------------------
@@ -100,10 +140,9 @@ console.log("[RawCopier] loaded on " + location.href);
     });
     document.body.appendChild(el);
     requestAnimationFrame(() => (el.style.opacity = "1"));
-    setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 200); }, 2200);
+    setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 200); }, 2400);
   }
 
-  // Briefly recolour the RAW badge to confirm the action visually.
   function flashIcon(icon, kind = "ok") {
     const colors = { ok: "#4caf50", warn: "#ed6c02", err: "#e53935" };
     const prevColor = icon.style.color;
@@ -145,7 +184,7 @@ console.log("[RawCopier] loaded on " + location.href);
         toast("No raw files available", "warn");
         flashIcon(icon, "warn");
       } else if (raws.length === 1) {
-        const name = displayName(raws[0]);
+        const name = buildName(raws[0]);
         await copyText(name);
         toast("Copied: " + name, "ok");
         flashIcon(icon, "ok");
@@ -162,15 +201,11 @@ console.log("[RawCopier] loaded on " + location.href);
 
   // --- Bind to the existing RAW badge -------------------------------------
   function bindTile(tile) {
-    // The RAW indicator icon PhotoPrism already renders on raw tiles.
     const icon = tile.querySelector(".action-raw, i.mdi-raw");
     if (!icon || icon.dataset.rawCopyBound) return;
-
     icon.dataset.rawCopyBound = "1";
     icon.style.cursor = "pointer";
     icon.title = "Copy RAW filename";
-
-    // Capture phase + stop propagation so we don't trigger the viewer (input-open).
     icon.addEventListener(
       "click",
       (e) => {
@@ -188,7 +223,8 @@ console.log("[RawCopier] loaded on " + location.href);
       .forEach(bindTile);
   }
 
-  function start() {
+  async function start() {
+    await loadSettings();
     scan();
     new MutationObserver(scan).observe(document.documentElement, {
       childList: true,
